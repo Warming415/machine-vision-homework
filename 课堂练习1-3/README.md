@@ -1,4 +1,4 @@
-# 课堂练习三：完整圆孔检测与计数
+# 课堂练习1-3：完整圆孔检测与计数
 
 **日期：2026 年 11 月 13 日（周五）**
 
@@ -27,7 +27,7 @@
 ## 目录结构
 
 ```
-课堂练习三/
+课堂练习1-3/
 ├── CMakeLists.txt        # 工程定义（链接 OpenCV、复制 dll）
 ├── src/main.cpp          # 检测算法：霍夫圆 + 三重校验 + 标注输出
 ├── images/holes.jpg      # 题目输入图
@@ -98,9 +98,9 @@ for (int ang = 0; ang < 360; ang += 3) { /* 在 r-2 ~ r+2 内查 Canny 边缘 */
 
 ## 编译与运行
 
-VS Code：打开 `课堂练习三` 文件夹，`Ctrl+Shift+B` 编译；任务 `run: hole_count` 直接跑图。
+VS Code：打开 `课堂练习1-3` 文件夹，`Ctrl+Shift+B` 编译；任务 `run: hole_count` 直接跑图。
 
-命令行（当前目录为 `课堂练习三`）：
+命令行（当前目录为 `课堂练习1-3`）：
 
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DOpenCV_DIR=D:/OpenCV_5.0.0/opencv/build

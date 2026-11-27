@@ -1,4 +1,4 @@
-# 课堂练习二：硬币计数
+# 课堂练习1-2：硬币计数
 
 **日期：2026 年 11 月 13 日（周五）**
 
@@ -23,7 +23,7 @@
 ## 目录结构
 
 ```
-课堂练习二/
+课堂练习1-2/
 ├── CMakeLists.txt        # 工程定义（链接 OpenCV、复制 dll）
 ├── src/main.cpp          # 计数算法：预处理 + 圆形筛选 + 标注输出
 ├── images/coins.jpg      # 题目输入图
@@ -96,9 +96,9 @@ double circularity(const std::vector<cv::Point>& contour, double area) {
 
 ## 编译与运行
 
-VS Code：打开 `课堂练习二` 文件夹，`Ctrl+Shift+B` 编译；任务 `run: coin_count` 直接跑图。
+VS Code：打开 `课堂练习1-2` 文件夹，`Ctrl+Shift+B` 编译；任务 `run: coin_count` 直接跑图。
 
-命令行（当前目录为 `课堂练习二`）：
+命令行（当前目录为 `课堂练习1-2`）：
 
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DOpenCV_DIR=D:/OpenCV_5.0.0/opencv/build

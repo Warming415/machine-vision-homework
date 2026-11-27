@@ -1,4 +1,4 @@
-# 课堂练习一：回形针计数
+# 课堂练习1-1：回形针计数
 
 **日期：2026 年 11 月 13 日（周五）**
 
@@ -23,7 +23,7 @@
 ## 目录结构
 
 ```
-课堂练习一/
+课堂练习1-1/
 ├── CMakeLists.txt          # 工程定义（链接 OpenCV、复制 dll）
 ├── src/main.cpp            # 计数算法：预处理 + 轮廓筛选 + 标注输出
 ├── images/paperclips.jpg   # 题目输入图
@@ -93,9 +93,9 @@ cv::findContours(cleaned, contours, hierarchy, cv::RETR_CCOMP, cv::CHAIN_APPROX_
 
 ## 编译与运行
 
-VS Code：打开 `课堂练习一` 文件夹，按 `Ctrl+Shift+B` 编译；任务 `run: paperclip_count` 直接跑图。
+VS Code：打开 `课堂练习1-1` 文件夹，按 `Ctrl+Shift+B` 编译；任务 `run: paperclip_count` 直接跑图。
 
-命令行（当前目录为 `课堂练习一`）：
+命令行（当前目录为 `课堂练习1-1`）：
 
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DOpenCV_DIR=D:/OpenCV_5.0.0/opencv/build

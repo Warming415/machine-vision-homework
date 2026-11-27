@@ -1,4 +1,4 @@
-# 机器视觉课程 —— 课堂练习一：回形针计数
+# 机器视觉课程 —— 课堂练习1-1：回形针计数
 # 环境：Windows 10/11 + Visual Studio 2022 (MSVC x64) + OpenCV 5.0.0 + CMake 3.16+
 
 cmake_minimum_required(VERSION 3.16)
