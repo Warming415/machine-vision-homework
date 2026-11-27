@@ -1,14 +1,22 @@
-// 课后作业 2-2 —— 在 2-1 的基础上把内部边缘也检测出来（OpenCV C++）
+// 课后作业 2-2 —— 在 2-1 的基础上，把零件上的 5 条"结构线"检测出来（OpenCV C++）
 //
-// 与 2-1 的区别：2-1 只要最外侧两条长直线，2-2 要把零件内部的边缘（长条槽的轮廓、
-// 两个小孔的圆周、端部圆弧等）一起勾出来。
+// 题目效果（老师"练习4"的截图）是 5 条黄线：
+//   ① 零件外侧上边（长直线）
+//   ② 零件外侧下边（长直线）
+//   ③ 零件外侧右边的短竖线（右端面）
+//   ④ 中间长条槽的上边
+//   ⑤ 中间长条槽的下边
+// 槽的左端是半圆、右侧的两个小孔是圆，都不画；槽的两条竖边也不画。
 //
-// 做法：
-//   1. 灰度 + 高斯平滑 + Canny（阈值比 2-1 略低，以免细小的内边缘被丢掉）
-//   2. findContours(RETR_LIST) 把边缘图上的每条闭合边缘都提成轮廓并绘制
-//      —— 这一步天然同时覆盖外轮廓和内部结构
-//   3. HoughLinesP 用更短的最短线段阈值，把内部的直线段（长条槽的四条边）也单独标出
-//   4. 两张图叠加输出，内部边缘用绿色轮廓 + 黄色直线
+// 所以做法不是"把所有边缘都画出来"，而是：
+//   1. Canny 得到边缘图
+//   2. HoughLinesP 提出所有够长的线段
+//   3. 按方向分成"近水平"和"近竖直"两类
+//   4. 近水平的按"到参考直线的垂距"聚类（同一条边上的碎片会并成一条），
+//      合并后长度够的留下 —— 正好是 上边、下边、槽上边、槽下边 四条
+//   5. 近竖直的同样聚类，只取最靠右的那一条 —— 右端面
+//
+// 输出：results/edges.png（Canny 边缘图）、five_lines.png（5 条线标注）、five_lines_4x.png（放大 4 倍）
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -35,14 +43,36 @@ namespace {
 struct Options {
     std::string input = "images/part.png";
     std::string outDir = "results";
-    double cannyLow = 30.0;
-    double cannyHigh = 90.0;
-    int houghThresh = 10;
-    double minLenRatio = 0.08;   // 内部直线的长度下限（相对图像宽度）
+    double cannyLow = 40.0;
+    double cannyHigh = 120.0;
+    int houghThresh = 8;
+    double houghMinLenRatio = 0.09;   // 霍夫阶段的最短线段（相对图宽）
     double maxGap = 4.0;
+    double angTol = 12.0;             // 判定"近水平/近竖直"的角度容差（度）
+    double clusterDist = 3.0;         // 同一族线段到参考直线的最大垂距（px）
+    double minHorizRatio = 0.20;      // 水平线合并后的最短长度（相对图宽）
+    double minVertRatio = 0.25;       // 竖直线合并后的最短长度（相对图高）
     int upscale = 4;
     bool headless = false;
+    bool debug = false;
 };
+
+struct Seg {
+    cv::Point2d a, b;
+    double len = 0.0;
+    double ang = 0.0;    // 归一化到 (-90, 90]
+};
+
+double normAngle(double deg) {
+    while (deg > 90.0) deg -= 180.0;
+    while (deg <= -90.0) deg += 180.0;
+    return deg;
+}
+
+double angleDiff(double x, double y) {
+    double d = std::fabs(normAngle(x) - normAngle(y));
+    return std::min(d, 180.0 - d);
+}
 
 cv::Mat readImage(const std::string& path, int flags = cv::IMREAD_COLOR) {
     std::ifstream in(fs::path(path), std::ios::binary);
@@ -62,6 +92,47 @@ bool writeImage(const std::string& path, const cv::Mat& img) {
     return out.good();
 }
 
+// 把同一族（角度接近 + 到参考直线足够近）的线段合并成一条长线
+std::vector<Seg> mergeFamily(const std::vector<Seg>& segs, std::vector<bool>& used,
+                             double angTol, double clusterDist) {
+    std::vector<Seg> merged;
+    for (size_t i = 0; i < segs.size(); ++i) {
+        if (used[i]) continue;
+        used[i] = true;
+        const Seg& ref = segs[i];
+        cv::Point2d d = (ref.b - ref.a) / ref.len;      // 参考方向（单位向量）
+
+        std::vector<const Seg*> group{&ref};
+        for (size_t j = i + 1; j < segs.size(); ++j) {
+            if (used[j]) continue;
+            if (angleDiff(ref.ang, segs[j].ang) > angTol) continue;
+            cv::Point2d mid = (segs[j].a + segs[j].b) * 0.5;
+            cv::Point2d v = mid - ref.a;
+            double dist = std::fabs(v.x * d.y - v.y * d.x);   // 点到参考直线的垂距
+            if (dist > clusterDist) continue;
+            used[j] = true;
+            group.push_back(&segs[j]);
+        }
+
+        // 沿参考方向把所有端点投影，取最远的两端 -> 合并后的线段
+        double t0 = d.dot(ref.a);
+        double tmin = 1e18, tmax = -1e18;
+        for (const Seg* s : group) {
+            for (const cv::Point2d& p : {s->a, s->b}) {
+                double t = d.dot(p);
+                tmin = std::min(tmin, t);
+                tmax = std::max(tmax, t);
+            }
+        }
+        Seg m = ref;
+        m.a = ref.a + d * (tmin - t0);
+        m.b = ref.a + d * (tmax - t0);
+        m.len = tmax - tmin;
+        merged.push_back(m);
+    }
+    return merged;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -74,11 +145,14 @@ int main(int argc, char** argv) {
         std::string a = argv[i];
         if (a == "--out" && i + 1 < argc) opt.outDir = argv[++i];
         else if (a == "--headless") opt.headless = true;
+        else if (a == "--debug") opt.debug = true;
         else if (a == "--canny-low" && i + 1 < argc) opt.cannyLow = std::stod(argv[++i]);
         else if (a == "--canny-high" && i + 1 < argc) opt.cannyHigh = std::stod(argv[++i]);
         else if (a == "--hough-thresh" && i + 1 < argc) opt.houghThresh = std::stoi(argv[++i]);
-        else if (a == "--min-len-ratio" && i + 1 < argc) opt.minLenRatio = std::stod(argv[++i]);
+        else if (a == "--min-len-ratio" && i + 1 < argc) opt.houghMinLenRatio = std::stod(argv[++i]);
         else if (a == "--max-gap" && i + 1 < argc) opt.maxGap = std::stod(argv[++i]);
+        else if (a == "--angle-tol" && i + 1 < argc) opt.angTol = std::stod(argv[++i]);
+        else if (a == "--cluster-dist" && i + 1 < argc) opt.clusterDist = std::stod(argv[++i]);
         else if (a == "--upscale" && i + 1 < argc) opt.upscale = std::stoi(argv[++i]);
         else if (a.size() > 2 && a.rfind("--", 0) == 0) { std::cerr << "未知选项: " << a << "\n"; return 2; }
         else inputGiven = a;
@@ -89,59 +163,108 @@ int main(int argc, char** argv) {
     if (src.empty()) { std::cerr << "读图失败: " << opt.input << "\n"; return 1; }
     std::cout << "输入图片: " << opt.input << "  (" << src.cols << " x " << src.rows << ")\n";
 
+    // 1) 边缘图
     cv::Mat gray, blurred, edges;
     cv::cvtColor(src, gray, cv::COLOR_BGR2GRAY);
     cv::GaussianBlur(gray, blurred, cv::Size(3, 3), 0);
     cv::Canny(blurred, edges, opt.cannyLow, opt.cannyHigh);
 
-    // 1) 边缘轮廓：外轮廓 + 内部结构（槽、孔、圆弧）
-    std::vector<std::vector<cv::Point>> contours;
-    cv::findContours(edges, contours, cv::RETR_LIST, cv::CHAIN_APPROX_SIMPLE);
-    std::cout << "Canny 阈值 [" << opt.cannyLow << ", " << opt.cannyHigh << "]，边缘轮廓 "
-              << contours.size() << " 条\n";
-
-    // 2) 内部直线段
-    double minLen = opt.minLenRatio * src.cols;
+    // 2) 所有够长的线段
+    double minLen = opt.houghMinLenRatio * src.cols;
     std::vector<cv::Vec4i> lines;
     cv::HoughLinesP(edges, lines, 1.0, CV_PI / 180.0, opt.houghThresh, minLen, opt.maxGap);
-    std::cout << "最短直线 " << static_cast<int>(minLen) << " px，霍夫得到 " << lines.size()
-              << " 条线段（含内部槽边）\n";
+    std::cout << "Canny [" << opt.cannyLow << ", " << opt.cannyHigh << "]，最短线段 "
+              << static_cast<int>(minLen) << " px，霍夫得到 " << lines.size() << " 条线段\n";
 
-    cv::Mat canvas = src.clone();
-    // 轮廓细线：绿色
-    cv::drawContours(canvas, contours, -1, cv::Scalar(0, 220, 0), 1, cv::LINE_AA);
-    // 直线段：黄色
+    std::vector<Seg> horiz, vert;
     for (const auto& l : lines) {
-        cv::line(canvas, cv::Point(l[0], l[1]), cv::Point(l[2], l[3]), cv::Scalar(0, 255, 255), 1, cv::LINE_AA);
+        Seg s;
+        s.a = cv::Point2d(l[0], l[1]);
+        s.b = cv::Point2d(l[2], l[3]);
+        s.len = cv::norm(s.b - s.a);
+        s.ang = normAngle(std::atan2(s.b.y - s.a.y, s.b.x - s.a.x) * 180.0 / CV_PI);
+        if (s.len < minLen) continue;
+        if (std::fabs(s.ang) <= opt.angTol) horiz.push_back(s);
+        else if (std::fabs(s.ang) >= 90.0 - opt.angTol) vert.push_back(s);
+    }
+    std::cout << "  近水平线段 " << horiz.size() << " 条，近竖直线段 " << vert.size() << " 条\n";
+
+    // 3) 近水平：合并后取若干条长线（上边、下边、槽上边、槽下边）
+    std::vector<bool> usedH(horiz.size(), false);
+    std::vector<Seg> hMerged = mergeFamily(horiz, usedH, opt.angTol, opt.clusterDist);
+    double minH = opt.minHorizRatio * src.cols;
+    std::vector<Seg> keepH;
+    for (const auto& s : hMerged) if (s.len >= minH) keepH.push_back(s);
+    // 按垂直位置排序，输出顺序与图上从上到下一致
+    std::sort(keepH.begin(), keepH.end(), [](const Seg& x, const Seg& y) {
+        return (x.a.y + x.b.y) < (y.a.y + y.b.y);
+    });
+
+    // 4) 近竖直：合并后只取最靠右的一条（右端面）
+    std::vector<bool> usedV(vert.size(), false);
+    std::vector<Seg> vMerged = mergeFamily(vert, usedV, opt.angTol, opt.clusterDist);
+    double minV = opt.minVertRatio * src.rows;
+    int rightIdx = -1;
+    double rightMost = -1e18;
+    for (size_t k = 0; k < vMerged.size(); ++k) {
+        if (vMerged[k].len < minV) continue;
+        double x = (vMerged[k].a.x + vMerged[k].b.x) * 0.5;
+        if (x > rightMost) { rightMost = x; rightIdx = static_cast<int>(k); }
     }
 
-    // 统计：按面积给出最外轮廓的包围框，方便核对零件位置
-    if (!contours.empty()) {
-        int bestIdx = 0;
-        double bestArea = 0.0;
-        for (size_t i = 0; i < contours.size(); ++i) {
-            double a = cv::contourArea(contours[i]);
-            if (a > bestArea) { bestArea = a; bestIdx = static_cast<int>(i); }
+    if (opt.debug) {
+        std::cout << "\n合并后的水平线候选：\n";
+        for (const auto& s : hMerged) {
+            std::cout << "  长度 " << std::setw(4) << static_cast<int>(s.len)
+                      << "  y≈" << std::setw(4) << static_cast<int>((s.a.y + s.b.y) / 2)
+                      << (s.len >= minH ? "  保留" : "  丢弃") << "\n";
         }
-        cv::Rect box = cv::boundingRect(contours[bestIdx]);
-        std::cout << "最大边缘轮廓外接框: (" << box.x << "," << box.y << ") "
-                  << box.width << "x" << box.height << "，长度 " << cv::arcLength(contours[bestIdx], true) << " px\n";
+        std::cout << "合并后的竖直线候选：\n";
+        for (const auto& s : vMerged) {
+            std::cout << "  长度 " << std::setw(4) << static_cast<int>(s.len)
+                      << "  x≈" << std::setw(4) << static_cast<int>((s.a.x + s.b.x) / 2)
+                      << (s.len >= minV ? "  长度够" : "  太短") << "\n";
+        }
     }
+
+    // 5) 绘制
+    cv::Mat canvas = src.clone();
+    std::cout << "\n=== 检测结果 ===\n";
+    for (size_t i = 0; i < keepH.size(); ++i) {
+        const Seg& s = keepH[i];
+        cv::line(canvas, s.a, s.b, cv::Scalar(0, 255, 255), 1, cv::LINE_AA);
+        std::cout << "水平线 " << (i + 1) << ": (" << static_cast<int>(s.a.x) << "," << static_cast<int>(s.a.y) << ") - ("
+                  << static_cast<int>(s.b.x) << "," << static_cast<int>(s.b.y) << ")  长度 "
+                  << static_cast<int>(s.len) << "  倾角 " << std::fixed << std::setprecision(1) << s.ang << "°\n";
+    }
+    std::cout << std::defaultfloat;
+    if (rightIdx >= 0) {
+        const Seg& s = vMerged[rightIdx];
+        cv::line(canvas, s.a, s.b, cv::Scalar(0, 255, 255), 1, cv::LINE_AA);
+        std::cout << "竖直线（右端面）: (" << static_cast<int>(s.a.x) << "," << static_cast<int>(s.a.y)
+                  << ") - (" << static_cast<int>(s.b.x) << "," << static_cast<int>(s.b.y)
+                  << ")  长度 " << static_cast<int>(s.len) << "  倾角 " << std::fixed << std::setprecision(1)
+                  << s.ang << "°\n";
+    } else {
+        std::cout << "竖直线：没有找到够长的右端面\n";
+    }
+    int total = static_cast<int>(keepH.size()) + (rightIdx >= 0 ? 1 : 0);
+    std::cout << "共 " << total << " 条线（题目要求 5 条：外侧上/下/右 + 槽上/下）\n";
 
     fs::create_directories(fs::path(opt.outDir));
     writeImage((fs::path(opt.outDir) / "edges.png").string(), edges);
-    writeImage((fs::path(opt.outDir) / "edges_inner.png").string(), canvas);
+    writeImage((fs::path(opt.outDir) / "five_lines.png").string(), canvas);
 
     int up = std::max(1, opt.upscale);
     cv::Mat big;
     cv::resize(canvas, big, cv::Size(), up, up, cv::INTER_NEAREST);
-    writeImage((fs::path(opt.outDir) / "edges_inner_4x.png").string(), big);
-    std::cout << "\n[保存] " << (fs::path(opt.outDir) / "edges_inner.png").string() << "\n";
-    std::cout << "[保存] " << (fs::path(opt.outDir) / "edges_inner_4x.png").string() << "（放大 " << up << " 倍便于查看）\n";
+    writeImage((fs::path(opt.outDir) / "five_lines_4x.png").string(), big);
+    std::cout << "\n[保存] " << (fs::path(opt.outDir) / "five_lines.png").string() << "\n";
+    std::cout << "[保存] " << (fs::path(opt.outDir) / "five_lines_4x.png").string() << "（放大 " << up << " 倍）\n";
 
     if (!opt.headless) {
         cv::imshow("edges", edges);
-        cv::imshow("inner edges", canvas);
+        cv::imshow("five lines", canvas);
         std::cout << "\n按任意键退出...\n";
         cv::waitKey(0);
     }

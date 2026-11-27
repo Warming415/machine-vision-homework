@@ -44,7 +44,7 @@ struct Options {
     int sMin = 60;
     int vMin = 25;
     double keepRatio = 0.15;   // 面积 >= 最大块 15% 的蓝块都算书的一部分
-    int margin = 6;
+    int margin = -2;           // 裁剪边距：负数 = 向里收（正好切到书边以内，不留木纹），正数 = 留背景
     bool headless = false;
     bool debug = false;
 };
@@ -178,24 +178,49 @@ int main(int argc, char** argv) {
     cv::warpAffine(canvas, rotated, M, cv::Size(side, side), cv::INTER_CUBIC, cv::BORDER_CONSTANT, cv::Scalar(255, 255, 255));
     cv::warpAffine(canvasMask, rotatedMask, M, cv::Size(side, side), cv::INTER_NEAREST, cv::BORDER_CONSTANT, cv::Scalar(0));
 
-    // 5) 按旋转后掩膜裁剪
-    cv::Rect content = cv::boundingRect(rotatedMask);
-    int x0 = std::max(content.x - opt.margin, 0);
-    int y0 = std::max(content.y - opt.margin, 0);
-    int x1 = std::min(content.x + content.width + opt.margin, rotated.cols);
-    int y1 = std::min(content.y + content.height + opt.margin, rotated.rows);
-    cv::Mat straightened = rotated(cv::Rect(x0, y0, x1 - x0, y1 - y0)).clone();
+    // 5) 裁剪：书边并不是数学上的完美矩形（实物封面略有弧、凸包也会外凸一两像素），
+    //    所以不用凸包的包围框直接裁，而是按"每列/每行的掩膜覆盖率"找书的真实边界：
+    //    真正书体所在的行列覆盖率接近 100%，边缘外凸的那一两像素只占很窄一条，会被切掉。
+    cv::Mat colSum, rowSum;
+    cv::reduce(rotatedMask, colSum, 0, cv::REDUCE_SUM, CV_32S);   // 1 x W，每列的和
+    cv::reduce(rotatedMask, rowSum, 1, cv::REDUCE_SUM, CV_32S);   // H x 1，每行的和
+    int maxCol = 0, maxRow = 0;
+    for (int i = 0; i < colSum.cols; ++i) maxCol = std::max(maxCol, colSum.at<int>(0, i));
+    for (int i = 0; i < rowSum.rows; ++i) maxRow = std::max(maxRow, rowSum.at<int>(i, 0));
+    const double coverNeed = 0.6;   // 相对"最满的一列/一行"的覆盖率
+
+    int bx0 = 0, bx1 = rotatedMask.cols - 1, by0 = 0, by1 = rotatedMask.rows - 1;
+    while (bx0 < bx1 && colSum.at<int>(0, bx0) < coverNeed * maxCol) ++bx0;
+    while (bx1 > bx0 && colSum.at<int>(0, bx1) < coverNeed * maxCol) --bx1;
+    while (by0 < by1 && rowSum.at<int>(by0, 0) < coverNeed * maxRow) ++by0;
+    while (by1 > by0 && rowSum.at<int>(by1, 0) < coverNeed * maxRow) --by1;
+
+    if (opt.debug) {
+        std::cout << "覆盖率定出的书体框: (" << bx0 << "," << by0 << ") "
+                  << (bx1 - bx0 + 1) << "x" << (by1 - by0 + 1) << "\n";
+    }
+
+    // margin 为负时向里收（切进书边以内），为正时留背景
+    int cx0 = std::max(bx0 - opt.margin, 0);
+    int cy0 = std::max(by0 - opt.margin, 0);
+    int cx1 = std::min(bx1 + opt.margin, rotated.cols - 1);
+    int cy1 = std::min(by1 + opt.margin, rotated.rows - 1);
+    if (cx1 - cx0 < 20 || cy1 - cy0 < 20) {
+        cx0 = bx0; cy0 = by0; cx1 = bx1; cy1 = by1;
+    }
+    cv::Mat straightened = rotated(cv::Rect(cx0, cy0, cx1 - cx0 + 1, cy1 - cy0 + 1)).clone();
     std::cout << "裁剪后尺寸: " << straightened.cols << " x " << straightened.rows << "\n";
 
-    // 对比图：左原图 / 中掩膜 / 右摆正
+    // 对比图：左原图 / 中掩膜 / 右摆正（每块在画布里垂直居中）
     cv::Mat maskBgr;
     cv::cvtColor(solid, maskBgr, cv::COLOR_GRAY2BGR);
     int h = std::max({src.rows, maskBgr.rows, straightened.rows});
     int w = src.cols + 12 + maskBgr.cols + 12 + straightened.cols;
     cv::Mat compare(h, w, CV_8UC3, cv::Scalar(235, 235, 235));
-    src.copyTo(compare(cv::Rect(0, 0, src.cols, src.rows)));
-    maskBgr.copyTo(compare(cv::Rect(src.cols + 12, 0, maskBgr.cols, maskBgr.rows)));
-    straightened.copyTo(compare(cv::Rect(src.cols + maskBgr.cols + 24, 0, straightened.cols, straightened.rows)));
+    src.copyTo(compare(cv::Rect(0, (h - src.rows) / 2, src.cols, src.rows)));
+    maskBgr.copyTo(compare(cv::Rect(src.cols + 12, (h - maskBgr.rows) / 2, maskBgr.cols, maskBgr.rows)));
+    straightened.copyTo(compare(cv::Rect(src.cols + maskBgr.cols + 24, (h - straightened.rows) / 2,
+                                          straightened.cols, straightened.rows)));
 
     fs::create_directories(fs::path(opt.outDir));
     writeImage((fs::path(opt.outDir) / "hsv_seg.png").string(), raw);
